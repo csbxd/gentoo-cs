@@ -7,23 +7,29 @@ topology did not prevent working P2P in the tested configuration.
 
 ## Packages and pinned source
 
-`sys-kernel/nvidia-p2p-patches-620.85.02_p20261205` installs a version-scoped
-user patch for Gentoo's `x11-drivers/nvidia-drivers-620.85.02`:
+`sys-kernel/nvidia-p2p-patches-620.85.02_p20261205-r1` installs two user
+patches scoped to `x11-drivers/nvidia-drivers-620.85.02`:
 
 ```text
 /etc/portage/patches/x11-drivers/nvidia-drivers-620.85.02/
     9999-aikitoria-620.85.02-bar1-p2p.patch
+    9999-z-uvm-ampere-ada-bar1-p2p-sys-noncoherent.patch
 ```
 
-The patch is generated from NVIDIA tag `620.85.02` to aikitoria commit
+The first patch is generated from NVIDIA tag `620.85.02` to aikitoria commit
 [`f8d5c0005347681010352dac482f9081fa015033`](https://github.com/aikitoria/open-gpu-kernel-modules/commit/f8d5c0005347681010352dac482f9081fa015033),
 limited to `kernel-open/` and `src/`. It includes BAR1 P2P and shared-console
 mapping support. The later experimental hugepage host-registration change
 and the mixed-generation `libcuda` binary patch are excluded. These two
 cards are the same generation, so their stock 620.85.02 userspace is retained.
 
-The repository stores the patch compressed; the patchset ebuild installs its
-plain-text form. The driver ebuild renames the source tree, then applies it
+The second patch ([upstream PR #56](https://github.com/aikitoria/open-gpu-kernel-modules/pull/56))
+fixes UVM handling of BAR1 peer memory on Ampere and Ada. It maps
+`UVM_APERTURE_SYS_NON_COHERENT` to noncoherent system memory in the copy
+engine and page table entries, preserving the system address for peer copies.
+
+The ebuild decompresses both patches and installs them as plain text.
+The driver ebuild renames the source tree, then applies them in filename order
 through `eapply_user`. Building and installing the NVIDIA modules remains a
 normal Portage operation. The patchset depends on the matching driver version;
 update or remove the patchset before upgrading to a different driver release.
@@ -40,9 +46,8 @@ emerge -1av =x11-drivers/nvidia-drivers-620.85.02
 emerge -av dev-util/cuda-p2p-check
 ```
 
-The first command installs the patch, but an already installed driver still
-needs the explicit rebuild. The tested build log records the user patch as
-applied. An eight-job package environment was used for the driver rebuild.
+Skip the driver rebuild only if the installed driver was already built with
+both identical patches. The driver build log lists each applied patch.
 
 ## BAR1 and boot configuration
 
@@ -154,7 +159,7 @@ Manually edited host configuration:
 * `/etc/portage/package.env/50-nvidia-p2p`
 * `/etc/portage/env/nvidia-p2p-build.conf`
 
-The patch file, checker executable/source and NVIDIA modules are Portage
+Both patch files, checker executable/source and NVIDIA modules are Portage
 managed. GRUB configuration and initramfs were regenerated with their normal
 tools. The old single-card test entries referenced removed 6.18 images and
 were replaced with valid entries for the current kernel.

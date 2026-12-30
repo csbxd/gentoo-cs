@@ -1,0 +1,248 @@
+From 5e5bf08b9de9ae8e58eba0ba5382de0c92823941 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E4=B8=8D=E6=8F=92=E7=94=B5?= <r27153733@gmail.com>
+Date: Thu, 31 Dec 2026 00:17:33 +0800
+Subject: [PATCH 4/4] gpu_unlock: add GA10x/AD10x Quadro feature override and
+ Ada XVE/RECONFIG PLM unlock
+
+---
+ kernel/gpu_unlock/recipes.c    |  12 +++-
+ kernel/gpu_unlock/recipes.h    |   1 +
+ kernel/gpu_unlock/registers.h  |   6 ++
+ kernel/gpu_unlock/unlock_610.c | 108 ++++++++++++++++++++++++++++++---
+ 4 files changed, 117 insertions(+), 10 deletions(-)
+
+diff --git a/kernel/gpu_unlock/recipes.c b/kernel/gpu_unlock/recipes.c
+index 21e4aca..102f4e1 100644
+--- a/kernel/gpu_unlock/recipes.c
++++ b/kernel/gpu_unlock/recipes.c
+@@ -188,12 +188,16 @@ static const struct gu_reg_write tu102_selectors[] = {
+ 
+ /* Same per-entry image as GA10x. These are the stores, in order. The FBPA
+  * store is attempted by the signed chain but hardware leaves the field at its
+- * pre-existing value, so it is optional for the readback gate. */
++ * pre-existing value, so it is optional for the readback gate. Opening
++ * XVE_PLM and RECONFIG_PLM fills all six slots of the single ad102_v67 launch
++ * with no extra SEC2 passes. */
+ static const struct gu_reg_write ad102_plm[] = {
+ 	{ GU_WPR_CFG_PLM_OFFSET,	0xfffff0ff },
+ 	{ GU_FBPA_PLM_OFFSET,		0xffffffff, 0xffffff0f, true },
+ 	{ GU_WPR_PLM_OFFSET, 		0xffffffff },
+ 	{ GU_FEAT_PLM_OFFSET, 		0xffffffff },
++	{ GU_XVE_PLM_OFFSET, 		0xffffffff },
++	{ GU_RECONFIG_PLM_OFFSET, 	0xffffffff },
+ };
+ 
+ /* Only the masks needed by the GA10x compute recipe. */
+@@ -341,6 +345,9 @@ static const struct gu_family ga10x = {
+ 	.feat_plm = GU_FEAT_PLM_OFFSET,
+ 	.feat_ss0 = GU_FEAT_SS0_OFFSET,
+ 	.feat_ss1 = GU_FEAT_SS1_OFFSET,
++	.feat_quadro = GU_FEAT_QUADRO_OFFSET,
++	.feat_readout0 = GU_FEAT_READOUT_0_OFFSET,
++	.feat_ovr_dis = GU_OPT_FEATURE_FUSES_OVR_DIS,
+ };
+ static const struct gu_family ad10x = {
+ 	.name = "AD102/AD103/AD104/AD106/AD107",
+@@ -353,6 +360,9 @@ static const struct gu_family ad10x = {
+ 	.feat_plm = GU_FEAT_PLM_OFFSET,
+ 	.feat_ss0 = GU_FEAT_SS0_OFFSET,
+ 	.feat_ss1 = GU_FEAT_SS1_OFFSET,
++	.feat_quadro = GU_FEAT_QUADRO_OFFSET,
++	.feat_readout0 = GU_FEAT_READOUT_0_OFFSET,
++	.feat_ovr_dis = GU_OPT_FEATURE_FUSES_OVR_DIS,
+ };
+ static const struct gu_family tu102 = {
+ 	.name = "TU102/TU104/TU106",
+diff --git a/kernel/gpu_unlock/recipes.h b/kernel/gpu_unlock/recipes.h
+index 99e0829..b032d8d 100644
+--- a/kernel/gpu_unlock/recipes.h
++++ b/kernel/gpu_unlock/recipes.h
+@@ -61,6 +61,7 @@ struct gu_family {
+ 	const char *loader; /* NULL when this family has no generic loader */
+ 	u8 fwsec_version;
+ 	u32 feat_plm, feat_ss0, feat_ss1;
++	u32 feat_quadro, feat_readout0, feat_ovr_dis;
+ 	bool turing_layout; /* VBIOS FB-range register and no MMU lock */
+ };
+ struct gu_card {
+diff --git a/kernel/gpu_unlock/registers.h b/kernel/gpu_unlock/registers.h
+index 97b1ba8..8d317c7 100644
+--- a/kernel/gpu_unlock/registers.h
++++ b/kernel/gpu_unlock/registers.h
+@@ -86,6 +86,12 @@
+ #define GU_SPEED_READOUT_MASK         0x07ffffffu
+ #define GU_FEAT_SS0_OFFSET            0x0082381cu
+ #define GU_FEAT_SS1_OFFSET            0x00823820u
++#define GU_OPT_FEATURE_FUSES_OVR_DIS  0x008203f0u
++#define GU_FEAT_QUADRO_OFFSET         0x00823808u
++#define GU_FEAT_READOUT_0_OFFSET      0x00823814u
++#define GU_QUADRO_UNLOCK              0x03900888u
++#define GU_QUADRO_READOUT_MASK        0x0000033fu
++#define GU_QUADRO_READOUT_UNLOCK      0x00000300u
+ 
+ /* Turing keeps the same FEAT fields at the TU102 register aperture. */
+ #define GU_TU102_FEAT_PLM_OFFSET      0x00409650u
+diff --git a/kernel/gpu_unlock/unlock_610.c b/kernel/gpu_unlock/unlock_610.c
+index 75a6c4a..3ba149e 100644
+--- a/kernel/gpu_unlock/unlock_610.c
++++ b/kernel/gpu_unlock/unlock_610.c
+@@ -71,6 +71,7 @@ struct unlock_transaction_work {
+ 	unsigned int attempt;
+ 	u32 frts_lo, frts_hi;
+ 	bool frts_saved, invocation_halted;
++	bool quadro_applied;
+ 	bool firmware_started;
+ 	bool retained;
+ 	bool error_reported;
+@@ -925,6 +926,24 @@ out:
+ 	return GU_RESULT(ret);
+ }
+ 
++static bool quadro_is_unlocked(struct unlock_transaction_work *work)
++{
++	const struct gu_family *family = work->card->family;
++	u32 ovr_dis = 0, quadro = 0, ro0 = 0;
++
++	if (!family->feat_quadro || !family->feat_readout0)
++		return true;
++	if (family->feat_ovr_dis &&
++	    (read_bar(work, family->feat_ovr_dis, &ovr_dis) ||
++	     inaccessible(ovr_dis) || ovr_dis != 0))
++		return true;
++	if (read_bar(work, family->feat_quadro, &quadro) || inaccessible(quadro) ||
++	    read_bar(work, family->feat_readout0, &ro0) || inaccessible(ro0))
++		return false;
++	return quadro == GU_QUADRO_UNLOCK &&
++	       (ro0 & GU_QUADRO_READOUT_MASK) == GU_QUADRO_READOUT_UNLOCK;
++}
++
+ static int unlock_transaction_gfw(struct unlock_transaction_work *work)
+ {
+ 	ktime_t deadline = ktime_add_us(ktime_get(), GU_GFW_TIMEOUT_US);
+@@ -956,14 +975,15 @@ static int unlock_transaction_gfw(struct unlock_transaction_work *work)
+ 				 "gpu_unlock: stage=gfw plm=%#x ss0=%#x ss1=%#x wpr2_hi=%#x\n",
+ 				 plm, ss0, ss1, wpr_hi);
+ 			/* An open PLM means the card was already unlocked or not cold.
+-			 * Treat a warm reboot with unlocked selectors as clean success
+-			 * without a failure dump; reject an open PLM with locked
+-			 * selectors so callers never misclassify partial state. */
++			 * Treat a warm reboot with unlocked selectors and Quadro
++			 * override (when applicable) as clean success without a failure
++			 * dump; reject partial state so callers never misclassify it. */
+ 			if (plm == ~0u) {
+-				if (ss0 == GU_SS0_UNLOCK && ss1 == GU_SS1_UNLOCK)
++				if (ss0 == GU_SS0_UNLOCK && ss1 == GU_SS1_UNLOCK &&
++				    quadro_is_unlocked(work))
+ 					return -EALREADY;
+ 				dev_err(&work->pdev->dev,
+-					"FEAT_PLM already open without unlocked selectors (ss0=%#x ss1=%#x); power off first\n",
++					"FEAT_PLM already open without full unlock state (ss0=%#x ss1=%#x); power off first\n",
+ 					ss0, ss1);
+ 				return GU_RESULT(-EBUSY);
+ 			}
+@@ -1019,7 +1039,8 @@ static int unlock_transaction_suspended(struct unlock_transaction_work *work)
+ 		return -EBUSY;
+ 	}
+ 	/* Sleep that kept the card powered (suspend to idle, an aborted suspend). */
+-	if (ss0 == GU_SS0_UNLOCK && ss1 == GU_SS1_UNLOCK)
++	if (ss0 == GU_SS0_UNLOCK && ss1 == GU_SS1_UNLOCK &&
++	    quadro_is_unlocked(work))
+ 		return -EALREADY;
+ 	return unlock_transaction_gfw(work);
+ }
+@@ -1400,6 +1421,54 @@ static int run_host_writes(struct unlock_transaction_work *work,
+ 	return 0;
+ }
+ 
++/* Apply the volatile Quadro/workstation OpenGL feature override behind
++ * FEAT_PLM on GA10x/AD10x. Non-fatal on mismatch or fused-off override so
++ * the primary tensor speed-selector unlock is never blocked. */
++static void apply_quadro_override(struct unlock_transaction_work *work)
++{
++	const struct gu_family *family = work->card->family;
++	u32 ovr_dis = 0, before_q = 0, before_ro0 = 0, after_q = 0, after_ro0 = 0;
++
++	if (!family->feat_quadro || !family->feat_readout0)
++		return;
++	if (family->feat_ovr_dis) {
++		if (read_bar(work, family->feat_ovr_dis, &ovr_dis) || inaccessible(ovr_dis)) {
++			dev_warn(&work->pdev->dev,
++				 "gpu_unlock: stage=quadro skipped (unreadable ovr_dis=%#x)\n",
++				 ovr_dis);
++			return;
++		}
++		if (ovr_dis != 0) {
++			dev_info(&work->pdev->dev,
++				 "gpu_unlock: stage=quadro skipped (ovr_dis=%#x)\n",
++				 ovr_dis);
++			return;
++		}
++	}
++	if (read_bar(work, family->feat_quadro, &before_q) || inaccessible(before_q) ||
++	    read_bar(work, family->feat_readout0, &before_ro0) || inaccessible(before_ro0)) {
++		dev_warn(&work->pdev->dev,
++			 "gpu_unlock: stage=quadro skipped (unreadable reg=%#x readout0=%#x)\n",
++			 before_q, before_ro0);
++		return;
++	}
++	write_bar(work, family->feat_quadro, GU_QUADRO_UNLOCK);
++	if (read_bar(work, family->feat_quadro, &after_q) || inaccessible(after_q) ||
++	    read_bar(work, family->feat_readout0, &after_ro0) || inaccessible(after_ro0) ||
++	    after_q != GU_QUADRO_UNLOCK ||
++	    (after_ro0 & GU_QUADRO_READOUT_MASK) != GU_QUADRO_READOUT_UNLOCK) {
++		write_bar(work, family->feat_quadro, before_q);
++		dev_warn(&work->pdev->dev,
++			 "gpu_unlock: stage=quadro mismatch reg=%#x->%#x readout0=%#x->%#x; restored\n",
++			 before_q, after_q, before_ro0, after_ro0);
++		return;
++	}
++	work->quadro_applied = true;
++	dev_info(&work->pdev->dev,
++		 "gpu_unlock: stage=quadro ovr_dis=%#x reg=%#x->%#x readout0=%#x->%#x\n",
++		 ovr_dis, before_q, after_q, before_ro0, after_ro0);
++}
++
+ /* PCI configuration can be ready before BAR0. The 610 BIF restore path waits
+  * for PMC_BOOT_0 to match the saved chip ID before touching engine registers.
+  * Transient badf/all-ones reads are expected only inside this bounded wait.
+@@ -1574,9 +1643,28 @@ static int unlock_transaction_reset(struct unlock_transaction_work *work)
+ 	work->state = GU_QUIESCED;
+ 	if (ss0 != GU_SS0_UNLOCK || ss1 != GU_SS1_UNLOCK)
+ 		return GU_RESULT(-EIO);
+-	dev_info(&work->pdev->dev,
+-		 "gpu_unlock: stage=flr post_wpr2=%#x:%#x ss0=%#x ss1=%#x plm=%#x cmd=%#x devsta=%#x chip=%#x\n",
+-		 lo, hi, ss0, ss1, plm, command, pending, chip);
++	if (work->card->family->feat_quadro) {
++		u32 quadro = 0, ro0 = 0, xve_plm = 0, reconfig_plm = 0;
++
++		read_bar(work, work->card->family->feat_quadro, &quadro);
++		read_bar(work, work->card->family->feat_readout0, &ro0);
++		read_bar(work, GU_XVE_PLM_OFFSET, &xve_plm);
++		read_bar(work, GU_RECONFIG_PLM_OFFSET, &reconfig_plm);
++		if (work->quadro_applied &&
++		    (quadro != GU_QUADRO_UNLOCK ||
++		     (ro0 & GU_QUADRO_READOUT_MASK) != GU_QUADRO_READOUT_UNLOCK))
++			dev_warn(&work->pdev->dev,
++				 "gpu_unlock: Quadro override did not survive FLR (reg=%#x readout0=%#x)\n",
++				 quadro, ro0);
++		dev_info(&work->pdev->dev,
++			 "gpu_unlock: stage=flr post_wpr2=%#x:%#x ss0=%#x ss1=%#x plm=%#x quadro=%#x readout0=%#x xve_plm=%#x reconfig_plm=%#x cmd=%#x devsta=%#x chip=%#x\n",
++			 lo, hi, ss0, ss1, plm, quadro, ro0, xve_plm, reconfig_plm,
++			 command, pending, chip);
++	} else {
++		dev_info(&work->pdev->dev,
++			 "gpu_unlock: stage=flr post_wpr2=%#x:%#x ss0=%#x ss1=%#x plm=%#x cmd=%#x devsta=%#x chip=%#x\n",
++			 lo, hi, ss0, ss1, plm, command, pending, chip);
++	}
+ 	return 0;
+ }
+ 
+@@ -1651,6 +1739,8 @@ int gpu_unlock_610_unlock(const struct gu_device *device, const struct gpu_unloc
+ 		ret = restore_stock_signature(work);
+ 	if (!ret)
+ 		ret = run_host_writes(work, &work->card->family->host);
++	if (!ret)
++		apply_quadro_override(work);
+ 	if (!ret)
+ 		ret = unlock_transaction_reset(work);
+ 	/* Never leave the V67 signature published for a later stock boot. */

@@ -1,0 +1,30 @@
+From d92cb76f412ce8729553ceb5efb8b3bfed53682e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E4=B8=8D=E6=8F=92=E7=94=B5?= <r27153733@gmail.com>
+Date: Thu, 31 Dec 2026 00:16:20 +0800
+Subject: [PATCH 1/4] falcon: range-check os_code_off like code_off and
+ data_off (PR #392)
+
+---
+ kernel/gpu_unlock/falcon.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/kernel/gpu_unlock/falcon.c b/kernel/gpu_unlock/falcon.c
+index 6abf17d..1cca38e 100644
+--- a/kernel/gpu_unlock/falcon.c
++++ b/kernel/gpu_unlock/falcon.c
+@@ -217,10 +217,14 @@ int gu_falcon_hs(const struct gu_falcon_io *io, const struct gu_falcon_engine *e
+ 	memset(evidence, 0, sizeof(*evidence));
+ 	if (program->dma > ~0ull - program->code_off ||
+ 	    program->dma + program->code_off < program->code_va ||
+-	    program->dma > ~0ull - program->data_off)
++	    program->dma > ~0ull - program->data_off ||
++	    (program->os_code_size && program->dma > ~0ull - program->os_code_off))
+ 		return -ERANGE;
+ 	code_src = program->dma + program->code_off - program->code_va;
+ 	if (!falcon_dma_valid(program->code_pa, program->code_va, code_src, program->code_size) ||
++	    (program->os_code_size && !falcon_dma_valid(0, 0,
++						     program->dma + program->os_code_off,
++						     program->os_code_size)) ||
+ 	    (program->data_size && !falcon_dma_valid(program->data_pa, 0,
+ 						  program->dma + program->data_off, program->data_size)))
+ 		return -EINVAL;

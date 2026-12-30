@@ -10,7 +10,7 @@ inherit linux-mod-r1 python-any-r1 toolchain-funcs
 
 COMMIT=7eb51bccae0a0b7e599e084d971170e9a1e82d0c
 NV=610.43.03
-DESCRIPTION="Opt-in pre-driver GeForce tensor throughput unlock"
+DESCRIPTION="Opt-in pre-driver GeForce tensor and hardware feature unlock"
 HOMEPAGE="https://github.com/Zagitta/gpu-unlock"
 SRC_URI="
 	https://github.com/Zagitta/${PN}/archive/${COMMIT}.tar.gz -> ${P}.tar.gz
@@ -30,6 +30,13 @@ BDEPEND+="
 	bench? ( >=dev-util/nvidia-cuda-toolkit-12.8 )
 "
 RDEPEND+=" bench? ( >=dev-util/nvidia-cuda-toolkit-12.8 )"
+
+PATCHES=(
+	"${FILESDIR}/0001-pr392-falcon-range-check-os-code-off.patch"
+	"${FILESDIR}/0002-pr404-hold-runtime-pm-reference.patch"
+	"${FILESDIR}/0003-pr399-treat-already-unlocked-as-success.patch"
+	"${FILESDIR}/0004-ada-ampere-quadro-and-plm-unlock.patch"
+)
 
 src_unpack() {
 	unpack "${P}.tar.gz" "NVIDIA-kernel-module-source-${NV}.tar.xz"
@@ -60,6 +67,8 @@ src_install() {
 	linux-mod-r1_src_install
 	insinto /lib/firmware/gpu-unlock/${NV}
 	doins "${WORKDIR}/assets/"*.bin
+	insinto /usr/lib/modprobe.d
+	doins "${FILESDIR}/50-gpu-unlock-runtimepm.conf"
 	if use initramfs; then
 		insinto /usr/lib/dracut/dracut.conf.d
 		newins packaging/boot/dracut.conf 20-gpu-unlock-force.conf
@@ -79,5 +88,8 @@ pkg_postinst() {
 	elog "The module is inactive unless the kernel command line opts in."
 	elog "Select a reviewed PCI device: gpu_unlock.targets=0000:41:00.0 (example)."
 	elog "Load it from the initramfs, before NVIDIA binds. Ada support is experimental."
+	elog "Installed /usr/lib/modprobe.d/50-gpu-unlock-runtimepm.conf (NVreg_DynamicPowerManagement=0x00)"
+	elog "and runtime PM reference hold (gpu_unlock.keep_awake=1) to preserve volatile unlocks."
+	elog "Enable USE=modules-sign to sign gpu_unlock.ko with the kernel key."
 	elog "The NVIDIA 610 input only supplies firmware; your installed driver is unchanged."
 }

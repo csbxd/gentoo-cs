@@ -1,12 +1,23 @@
 # gpu-unlock on Gentoo
 
-`sys-kernel/gpu-unlock-2.0.0_p20261028` packages
+`sys-kernel/gpu-unlock-2.0.0_p20261028-r1` packages
 [Zagitta/gpu-unlock](https://github.com/Zagitta/gpu-unlock) at
 `7eb51bccae0a0b7e599e084d971170e9a1e82d0c` using `linux-mod-r1`.
 It builds the kernel module locally and generates its firmware assets from
 the pinned, checksum-verified NVIDIA 610.43.03 inputs. The NVIDIA installer
 is read as an archive, not executed. The installed NVIDIA driver is separate.
 No generated NVIDIA firmware or binary package is published here.
+
+### Revision `-r1` additions
+
+- **Audited upstream PRs**:
+  - PR `#392`: pre-reset DMA range/overflow check on `os_code_off` in `gu_falcon_hs()`.
+  - PR `#404`: hold a PCI runtime PM reference (`gpu_unlock.keep_awake=1`) on unlocked cards so D3hot/D3cold transitions cannot wipe volatile hardware state.
+  - PR `#399` (hardened): treat a warm reboot whose `FEAT_PLM`, `SS0`/`SS1`, and Quadro override remain unlocked as `-EALREADY` success without a diagnostic failure dump, while rejecting partial unlock states with `-EBUSY`.
+- **GA10x / AD10x hardware unlocks**:
+  - Applies the volatile Quadro/workstation OpenGL feature override (`0x823808 = 0x03900888`, verified via `(0x823814 & 0x33f) == 0x300`, guarded by `OPT_FEATURE_FUSES_OVR_DIS 0x8203f0 == 0` and non-fatal on mismatch) and checks post-FLR AON survival.
+  - Extends `ad102_plm[]` to open `XVE_PLM (0x88ff4)` and `RECONFIG_PLM (0x8200d8)` alongside the four existing PLMs within the single six-slot `ad102_v67` launch.
+- **Runtime PM modprobe drop-in**: installs `/usr/lib/modprobe.d/50-gpu-unlock-runtimepm.conf` (`options nvidia NVreg_DynamicPowerManagement=0x00`) alongside `keep_awake=1` as defense-in-depth.
 
 ## Installation and activation
 
@@ -15,7 +26,7 @@ No generated NVIDIA firmware or binary package is published here.
 sys-kernel/gpu-unlock ~amd64
 
 # /etc/portage/package.use/gpu-unlock
-sys-kernel/gpu-unlock dist-kernel initramfs bench
+sys-kernel/gpu-unlock dist-kernel initramfs bench modules-sign
 ```
 
 ```sh

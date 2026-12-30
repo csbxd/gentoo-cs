@@ -1,0 +1,69 @@
+From 6b347425e8ef7d69159ae352602ea607d2a5c626 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E4=B8=8D=E6=8F=92=E7=94=B5?= <r27153733@gmail.com>
+Date: Thu, 31 Dec 2026 00:16:29 +0800
+Subject: [PATCH 2/4] gpu_unlock: hold runtime PM reference on unlocked cards
+ (PR #404)
+
+---
+ kernel/gpu_unlock/main.c | 19 +++++++++++++++++--
+ 1 file changed, 17 insertions(+), 2 deletions(-)
+
+diff --git a/kernel/gpu_unlock/main.c b/kernel/gpu_unlock/main.c
+index 723d65c..7e70062 100644
+--- a/kernel/gpu_unlock/main.c
++++ b/kernel/gpu_unlock/main.c
+@@ -4,6 +4,7 @@
+ #include <linux/list.h>
+ #include <linux/module.h>
+ #include <linux/pci.h>
++#include <linux/pm_runtime.h>
+ #include <linux/slab.h>
+ #include <linux/string.h>
+ #include <linux/suspend.h>
+@@ -19,6 +20,10 @@ static bool resume = true;
+ module_param(resume, bool, 0644);
+ MODULE_PARM_DESC(resume, "Unlock the cards again after resume from suspend, which powers them off (default: on)");
+ 
++static bool keep_awake = true;
++module_param(keep_awake, bool, 0444);
++MODULE_PARM_DESC(keep_awake, "Hold a runtime PM reference on unlocked cards so D3hot/D3cold cannot wipe the unlock (default: on)");
++
+ /* A target card. Those unlocked at boot stay listed, with a reference, to be
+  * unlocked again after each resume. */
+ struct card {
+@@ -26,6 +31,7 @@ struct card {
+ 	struct gu_device device;
+ 	bool unlocked;
+ 	bool prepared;
++	bool rpm_held;
+ };
+ 
+ static LIST_HEAD(cards);
+@@ -108,6 +114,8 @@ static void unlock_cards(async_func_t unlock)
+ static void drop_card(struct card *card)
+ {
+ 	list_del(&card->node);
++	if (card->rpm_held)
++		pm_runtime_put(&card->device.pdev->dev);
+ 	pci_dev_put(card->device.pdev);
+ 	kfree(card);
+ }
+@@ -191,9 +199,16 @@ static int __init gpu_unlock_init(void)
+ 		report_unmatched();
+ 	/* nvidia loads once this returns: every card must be finished by then. */
+ 	unlock_cards(unlock_one);
+-	list_for_each_entry_safe(card, next, &cards, node)
+-		if (!card->unlocked)
++	list_for_each_entry_safe(card, next, &cards, node) {
++		if (!card->unlocked) {
+ 			drop_card(card);
++		} else if (keep_awake) {
++			pm_runtime_get_noresume(&card->device.pdev->dev);
++			card->rpm_held = true;
++			pci_info(card->device.pdev,
++				 "gpu_unlock: holding runtime PM reference to preserve unlock\n");
++		}
++	}
+ 	if (!list_empty(&cards))
+ 		register_pm_notifier(&pm_nb);
+ 	return 0;

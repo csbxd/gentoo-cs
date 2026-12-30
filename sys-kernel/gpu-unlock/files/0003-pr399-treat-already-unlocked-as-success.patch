@@ -1,0 +1,58 @@
+From b4f2f938b3630ccef16f3d6196fcb71e3b13f9d6 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?=E4=B8=8D=E6=8F=92=E7=94=B5?= <r27153733@gmail.com>
+Date: Thu, 31 Dec 2026 00:16:38 +0800
+Subject: [PATCH 3/4] gpu_unlock: treat an already unlocked card as success at
+ boot (PR #399, hardened)
+
+---
+ kernel/gpu_unlock/main.c       |  7 +++++--
+ kernel/gpu_unlock/unlock_610.c | 15 ++++++++++++---
+ 2 files changed, 17 insertions(+), 5 deletions(-)
+
+diff --git a/kernel/gpu_unlock/main.c b/kernel/gpu_unlock/main.c
+index 7e70062..99ea281 100644
+--- a/kernel/gpu_unlock/main.c
++++ b/kernel/gpu_unlock/main.c
+@@ -59,11 +59,14 @@ static void unlock_one(void *data, async_cookie_t cookie)
+ 	pci_dev_lock(pdev);
+ 	ret = pdev->driver ? -EBUSY : gpu_unlock_610_unlock(&card->device, &shared, false);
+ 	pci_dev_unlock(pdev);
+-	if (ret)
++	/* A warm reboot keeps the card powered and the selectors unlocked. */
++	if (ret == -EALREADY)
++		pci_info(pdev, "gpu_unlock: already unlocked, card kept power\n");
++	else if (ret)
+ 		pci_err(pdev, "gpu_unlock: unlock failed (%d)\n", ret);
+ 	else
+ 		pci_info(pdev, "gpu_unlock: unlocked\n");
+-	card->unlocked = !ret;
++	card->unlocked = !ret || ret == -EALREADY;
+ }
+ 
+ /* After resume, before nvidia resumes the card it suspended. Losing power in
+diff --git a/kernel/gpu_unlock/unlock_610.c b/kernel/gpu_unlock/unlock_610.c
+index 8849cd7..75a6c4a 100644
+--- a/kernel/gpu_unlock/unlock_610.c
++++ b/kernel/gpu_unlock/unlock_610.c
+@@ -955,9 +955,18 @@ static int unlock_transaction_gfw(struct unlock_transaction_work *work)
+ 			dev_info(&work->pdev->dev,
+ 				 "gpu_unlock: stage=gfw plm=%#x ss0=%#x ss1=%#x wpr2_hi=%#x\n",
+ 				 plm, ss0, ss1, wpr_hi);
+-			/* An open PLM means the card was already unlocked or not cold. */
+-			if (plm == ~0u)
+-				return GU_RESULT(-EALREADY);
++			/* An open PLM means the card was already unlocked or not cold.
++			 * Treat a warm reboot with unlocked selectors as clean success
++			 * without a failure dump; reject an open PLM with locked
++			 * selectors so callers never misclassify partial state. */
++			if (plm == ~0u) {
++				if (ss0 == GU_SS0_UNLOCK && ss1 == GU_SS1_UNLOCK)
++					return -EALREADY;
++				dev_err(&work->pdev->dev,
++					"FEAT_PLM already open without unlocked selectors (ss0=%#x ss1=%#x); power off first\n",
++					ss0, ss1);
++				return GU_RESULT(-EBUSY);
++			}
+ 			/* WPR2 is down from power-on until FWSEC-FRTS runs. An enabled
+ 			 * WPR2 means a driver has already used the card this power
+ 			 * cycle; starting FWSEC and Booter again from here is untested.

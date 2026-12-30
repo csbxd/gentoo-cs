@@ -1,0 +1,150 @@
+{
+  "date": "2026-12-30",
+  "cpu": "AMD EPYC 7302P, single socket",
+  "board": "TYAN S8030GM2NE",
+  "gpu": "2 x RTX 4080 SUPER modified to 32 GiB",
+  "driver": "620.85.02",
+  "kernel": "7.3.11-s8030",
+  "topology": "SYS; separate root ports and NUMA nodes on one socket",
+  "devices": [
+    {
+      "bdf": "0000:01:00.0",
+      "bar1_bytes": 34359738368,
+      "iommu_type": "identity",
+      "numa_node": 3
+    },
+    {
+      "bdf": "0000:81:00.0",
+      "bar1_bytes": 34359738368,
+      "iommu_type": "identity",
+      "numa_node": 1
+    }
+  ],
+  "patch_commit": "f8d5c0005347681010352dac482f9081fa015033",
+  "before": {
+    "cuda_peer_access": [
+      0,
+      0
+    ],
+    "nvidia_smi_p2p": "GNS",
+    "bar1_gib": [
+      16,
+      16
+    ],
+    "iommu_type": [
+      "DMA-FQ",
+      "DMA-FQ"
+    ]
+  },
+  "after": {
+    "cuda_peer_access": [
+      1,
+      1
+    ],
+    "nvidia_smi_read_write_p2p": "OK",
+    "cuda_native_peer_atomics": [
+      0,
+      0
+    ],
+    "iommu_type": [
+      "identity",
+      "identity"
+    ],
+    "bar1_gib": [
+      32,
+      32
+    ]
+  },
+  "tests": {
+    "initial_1gib": {
+      "passed": true,
+      "gpu0": "0000:01:00.0",
+      "gpu1": "0000:81:00.0",
+      "peer_access": [
+        1,
+        1
+      ],
+      "large_gib_per_gpu": 1,
+      "direct_peer_read_write": true,
+      "mismatches": 0,
+      "copy_bytes": 268435456,
+      "copy_trials": 5,
+      "gb_s_0_to_1": 26.31285,
+      "gb_s_1_to_0": 26.316447,
+      "bidirectional_aggregate_gb_s": 51.092821,
+      "copy_4byte_latency_us_0_to_1": 5.453824,
+      "copy_4byte_latency_us_1_to_0": 5.62976
+    },
+    "initial_30gib": {
+      "passed": true,
+      "gpu0": "0000:01:00.0",
+      "gpu1": "0000:81:00.0",
+      "peer_access": [
+        1,
+        1
+      ],
+      "large_gib_per_gpu": 30,
+      "direct_peer_read_write": true,
+      "mismatches": 0,
+      "copy_bytes": 268435456,
+      "copy_trials": 5,
+      "gb_s_0_to_1": 26.312417,
+      "gb_s_1_to_0": 26.315711,
+      "bidirectional_aggregate_gb_s": 51.066154,
+      "copy_4byte_latency_us_0_to_1": 5.540096,
+      "copy_4byte_latency_us_1_to_0": 5.501216
+    },
+    "default_boot_30gib": {
+      "passed": true,
+      "gpu0": "0000:01:00.0",
+      "gpu1": "0000:81:00.0",
+      "peer_access": [
+        1,
+        1
+      ],
+      "large_gib_per_gpu": 30,
+      "direct_peer_read_write": true,
+      "mismatches": 0,
+      "copy_bytes": 268435456,
+      "copy_trials": 5,
+      "gb_s_0_to_1": 26.313315,
+      "gb_s_1_to_0": 26.312904,
+      "bidirectional_aggregate_gb_s": 51.130407,
+      "copy_4byte_latency_us_0_to_1": 5.767392,
+      "copy_4byte_latency_us_1_to_0": 5.829344
+    }
+  },
+  "tensor_short_checks": {
+    "0": {
+      "all_numerical_checks_passed": true,
+      "cases": 10,
+      "8192_tflops": {
+        "fp16_fp32": 187.881335,
+        "bf16_fp32": 186.954459,
+        "tf32_fp32": 100.842923,
+        "fp16_fp16_control": 189.422568,
+        "fp32_control": 39.078551
+      }
+    },
+    "1": {
+      "all_numerical_checks_passed": true,
+      "cases": 10,
+      "8192_tflops": {
+        "fp16_fp32": 189.964356,
+        "bf16_fp32": 187.919691,
+        "tf32_fp32": 101.036258,
+        "fp16_fp16_control": 190.351636,
+        "fp32_control": 39.182653
+      }
+    }
+  },
+  "errors": {
+    "xid": 0,
+    "aer": 0,
+    "oom": 0
+  },
+  "limitations": [
+    "4-byte copy latency includes CUDA copy command/queue overhead; it is not physical PCIe round-trip latency.",
+    "Short boot and data-correctness checks; no suspend/resume, hot-reset or long-duration stress qualification."
+  ]
+}
